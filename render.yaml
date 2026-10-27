@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: assicurazione-moto-app
+    env: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: 8080
+      - key: DB_PATH
+        value: insurance_bot.db
