@@ -72,55 +72,43 @@ def calculate_optimal_plan(today: date = None) -> Dict[str, Any]:
     if today is None:
         today = date.today()
 
-    # Leggi preferenza inverno salvata (es. '11-20' e '03-10')
-    w_start_str = database.get_setting("winter_start", "11-20")
-    w_end_str = database.get_setting("winter_end", "03-10")
-
-    w_start_m, w_start_d = map(int, w_start_str.split("-"))
-    w_end_m, w_end_d = map(int, w_end_str.split("-"))
-
-    # Calcola il prossimo periodo invernale
-    # Se siamo già dopo la fine dell'inverno (dopo marzo) o in autunno, il target è l'inverno corrente/prossimo
-    winter_start_year = today.year if today.month >= w_end_m else today.year - 1
-    target_winter_start = date(winter_start_year, w_start_m, w_start_d)
-    target_winter_end = date(winter_start_year + 1, w_end_m, w_end_d)
-
-    # Se target_winter_end è già passato rispetto ad oggi, sposta all'anno dopo
-    if target_winter_end < today:
-        winter_start_year += 1
-        target_winter_start = date(winter_start_year, w_start_m, w_start_d)
-        target_winter_end = date(winter_start_year + 1, w_end_m, w_end_d)
-
     bikes_summary = [get_bike_status_summary(1, today), get_bike_status_summary(2, today)]
     recommendations = []
 
+    # Configurazione indipendente e ottimizzata per ciascuna moto:
+    # KTM: scadenza ravvicinata (17/12/2026), conviene fermarla a inizio/metà nov (10/11) e riavviarla il 10/04/2027
+    # Yamaha: scadenza lontana (01/07/2027, 247 gg attivi), babbo può girare più a lungo a nov (20/11) e riattivare presto (15/03/2027)
+    custom_bike_windows = {
+        1: (date(2026, 11, 10), date(2027, 4, 10)),
+        2: (date(2026, 11, 20), date(2027, 3, 15))
+    }
+
     for summary in bikes_summary:
+        b_id = summary['id']
         b_name = f"{summary['name']} ({summary['owner']})"
         rem_stop = summary['remaining_suspendable_days']
         curr_exp = summary['current_expiry']
 
+        target_start, target_end = custom_bike_windows.get(b_id, (date(2026, 11, 10), date(2027, 4, 10)))
+
         # Durata ideale dello stop invernale pianificato
-        ideal_stop_days = (target_winter_end - target_winter_start).days
+        ideal_stop_days = (target_end - target_start).days
         
         # Non possiamo superare i giorni di stop residui per legge
         actual_stop_days = min(ideal_stop_days, rem_stop)
         
         # La nuova data di fine stop effettiva
-        actual_winter_end = target_winter_start + timedelta(days=actual_stop_days)
+        actual_winter_end = target_start + timedelta(days=actual_stop_days)
         
         # Nuova scadenza proiettata dopo lo stop
         projected_new_expiry = curr_exp + timedelta(days=actual_stop_days)
 
-        # Preavviso di legge (10 giorni prima)
-        notice_date = target_winter_start - timedelta(days=NOTICE_DAYS_GENERALI)
-
         rec = {
-            "bike_id": summary['id'],
+            "bike_id": b_id,
             "name": b_name,
-            "target_stop_start": target_winter_start,
+            "target_stop_start": target_start,
             "target_stop_end": actual_winter_end,
             "stop_days_planned": actual_stop_days,
-            "notice_date": notice_date,
             "current_expiry": curr_exp,
             "projected_expiry": projected_new_expiry,
             "stop_days_left_after": rem_stop - actual_stop_days,
@@ -129,10 +117,6 @@ def calculate_optimal_plan(today: date = None) -> Dict[str, Any]:
         recommendations.append(rec)
 
     return {
-        "winter_start_pref": f"{w_start_d:02d}/{w_start_m:02d}",
-        "winter_end_pref": f"{w_end_d:02d}/{w_end_m:02d}",
-        "target_winter_start": target_winter_start,
-        "target_winter_end": target_winter_end,
         "recommendations": recommendations,
         "bikes_summary": bikes_summary
     }
@@ -146,7 +130,7 @@ def generate_report_text(today: date = None) -> str:
     lines.append("🏍️ *PIANO OTTIMIZZAZIONE ASSICURAZIONE MOTO*")
     lines.append(f"📅 Data odierna: {format_date(today)}")
     lines.append("⚖️ _Regola D.Lgs. 184/2023: Max 10 mesi (304 gg) di stop totale per polizza_")
-    lines.append("🛡️ _Regola Generali: Minimo 30 gg per proroga, preavviso 10 gg_\n")
+    lines.append("🛡️ _Regola Generali: Minimo 30 gg continuativi per proroga della scadenza_\n")
 
     for s in plan['bikes_summary']:
         status_ico = "⏸️ SOSPESA" if s['is_suspended'] else "🟢 ATTIVA"
@@ -159,15 +143,13 @@ def generate_report_text(today: date = None) -> str:
         lines.append("")
 
     lines.append("━━━━━━━━━━━━━━━━━━━━━")
-    lines.append("🎯 *PERIODO OTTIMALE CONSIGLIATO PER ENTRAMBE*")
-    lines.append(f"❄️ _Finestra freddo preferita: {plan['winter_start_pref']} ➔ {plan['winter_end_pref']}_\n")
+    lines.append("🎯 *DATE STOP E RIAVVIO OTTIMIZZATE (INDIPENDENTI)*\n")
 
     for rec in plan['recommendations']:
         lines.append(f"👉 *{rec['name']}*:")
-        lines.append(f"  📝 *Invia comunicazione a Generali entro:* `{format_date(rec['notice_date'])}` (preavviso 10 gg)")
-        lines.append(f"  ⏸️ *Data inizio stop:* `{format_date(rec['target_stop_start'])}`")
-        lines.append(f"  ▶️ *Data riavvio:* `{format_date(rec['target_stop_end'])}` ({rec['stop_days_planned']} giorni di stop)")
-        lines.append(f"  🚀 *Nuova Scadenza Polizza:* *{format_date(rec['projected_expiry'])}* (guadagni +{rec['stop_days_planned']} gg)")
+        lines.append(f"  🛑 *Data Stop Assicurazione:* `{format_date(rec['target_stop_start'])}`")
+        lines.append(f"  🚀 *Data Riattivazione Primavera:* `{format_date(rec['target_stop_end'])}` ({rec['stop_days_planned']} giorni di stop)")
+        lines.append(f"  📅 *Nuova Scadenza Prorogata:* *{format_date(rec['projected_expiry'])}* (+{rec['stop_days_planned']} gg)")
         lines.append(f"  📊 Stop ancora sfruttabile in futuro: *{rec['stop_days_left_after']} gg*")
         if rec['is_truncated_by_law']:
             lines.append("  ⚠️ _Attenzione: stop ridotto per non sforare i 10 mesi di legge!_")

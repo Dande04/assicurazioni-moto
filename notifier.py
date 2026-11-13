@@ -7,34 +7,80 @@ from datetime import date, datetime, timedelta
 import optimizer
 import database
 
+# Configurazione (modificabile da variabili d'ambiente o file)
 NTFY_TOPIC = os.getenv("NTFY_TOPIC", "moto_assicurazione_andre")
-NOTIFICATION_EMAIL = os.getenv("NOTIFICATION_EMAIL", "")
+NOTIFICATION_EMAIL = os.getenv("NOTIFICATION_EMAIL", "andreamarcucci23@gmail.com")
+APP_URL = os.getenv("APP_URL", "https://cheddar-echium-8fj6j.ship.place/")
+
+def send_email_formsubmit(email: str, title: str, message: str):
+    if not email:
+        return False
+    try:
+        url = f"https://formsubmit.co/ajax/{urllib.parse.quote(email)}"
+        payload = {
+            "name": "Bot Assicurazione Moto",
+            "_subject": title,
+            "_template": "box",
+            "_captcha": "false",
+            "messaggio": message,
+            "link_sito": APP_URL
+        }
+        data = json.dumps(payload).encode('utf-8')
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "Referer": APP_URL
+            },
+            method='POST'
+        )
+        with urllib.request.urlopen(req, timeout=10) as res:
+            res_json = json.loads(res.read().decode('utf-8'))
+            print(f"[✔] Email inviata con successo via FormSubmit a {email} (Mittente: Bot Assicurazione Moto): {res_json}")
+            return True
+    except Exception as e:
+        print(f"[⚠️] Invio email non riuscito: {e}", file=sys.stderr)
+        return False
 
 def send_notification(title: str, message: str, email: str = "", tags: str = "motorcycle,warning", priority: str = "high"):
     url = f"https://ntfy.sh/{NTFY_TOPIC}"
+    
+    # Formatta il messaggio con il link per accedere direttamente al sito
+    full_message = (
+        f"{message}\n\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📱 CLICCA QUI PER APRIRE IL SITO E INSERIRE LE NUOVE DATE:\n"
+        f"{APP_URL}\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━"
+    )
+
     headers = {
         "Title": title.encode('utf-8'),
         "Priority": priority,
-        "Tags": tags
+        "Tags": tags,
+        # Permette a ntfy di aprire direttamente il sito con 1 tocco sul telefono
+        "Click": APP_URL,
+        "Actions": f"view, 📱 Apri Sito e Inserisci Date, {APP_URL}"
     }
-    
-    if email or NOTIFICATION_EMAIL:
-        target_email = email if email else NOTIFICATION_EMAIL
-        headers["Email"] = target_email
 
-    data = message.encode('utf-8')
+    data = full_message.encode('utf-8')
     req = urllib.request.Request(url, data=data, headers=headers, method='POST')
 
+    # 1. Notifica Push via ntfy
     try:
         with urllib.request.urlopen(req) as response:
             res_body = response.read().decode('utf-8')
-            print(f"[✔] Notifica inviata con successo a ntfy.sh/{NTFY_TOPIC}!")
-            if email or NOTIFICATION_EMAIL:
-                print(f"[✔] Email inviata anche a: {email or NOTIFICATION_EMAIL}")
-            return True, res_body
+            print(f"[✔] Notifica Push inviata a ntfy.sh/{NTFY_TOPIC}!")
     except Exception as e:
-        print(f"[❌] Errore invio notifica: {e}", file=sys.stderr)
-        return False, str(e)
+        print(f"[❌] Errore invio push: {e}", file=sys.stderr)
+
+    # 2. Email su Gmail via FormSubmit
+    target_email = email if email else NOTIFICATION_EMAIL
+    if target_email:
+        send_email_formsubmit(target_email, title, message)
+
+    return True, "Notifica elaborata"
 
 def check_and_notify_daily(today: date = None):
     if today is None:
@@ -44,67 +90,83 @@ def check_and_notify_daily(today: date = None):
     plan = optimizer.calculate_optimal_plan(today)
     alerts_triggered = []
 
-    # Cadenza delle notifiche richieste dall'utente:
-    # 2 settimane prima (14 gg), 1 settimana prima (7 gg), 3 giorni prima, 1 giorno prima, e il giorno stesso (0 gg)
+    # Cadenza delle notifiche richieste: 14gg (2 sett), 7gg (1 sett), 3gg, 1gg e 0gg (IL GIORNO STESSO)
     countdown_steps = [14, 7, 3, 1, 0]
 
+    # Controlla SEPARATAMENTE sia la moto di Andre (KTM) sia quella del Babbo (Yamaha)
     for rec in plan['recommendations']:
-        name = rec['name']
-        notice_date = rec['notice_date']       # Data entro cui inviare preavviso a Generali
-        stop_start = rec['target_stop_start']  # Data in cui fermare la moto
-        stop_end = rec['target_stop_end']      # Data prevista per la riattivazione
+        name = rec['name']                     # Es. "KTM (Tuo)" oppure "Yamaha (Tuo Babbo)"
+        stop_start = rec['target_stop_start']  # Data inizio stop effettivo
+        stop_end = rec['target_stop_end']      # Data prevista riattivazione primaverile
 
-        # 1. NOTIFICHE PER IL PREAVVISO GENERALI
-        days_to_notice = (notice_date - today).days
-        if days_to_notice in countdown_steps:
-            if days_to_notice == 0:
-                title = f"🚨 OGGI: PREAVVISO GENERALI ({name})"
-                msg = f"Oggi è l'ultimo giorno utile per inviare a Generali la richiesta di stop per {name} dal {optimizer.format_date(stop_start)} (rispetta i 10 gg di legge)!"
+        # ========================================================
+        # 1. NOTIFICHE STOP INVERNALE (14gg, 7gg, 3gg, 1gg, 0gg)
+        # ========================================================
+        days_to_stop = (stop_start - today).days
+        if days_to_stop in countdown_steps:
+            if days_to_stop == 0:
+                title = f"🛑 OGGI SI FERMA LA MOTO: {name}"
+                msg = (
+                    f"Da oggi la moto {name} va SOSPESA per l'inverno ({optimizer.format_date(stop_start)})!\n"
+                    f"I tuoi giorni pagati sono congelati e la scadenza finale slitta di +{rec['stop_days_planned']} giorni in avanti."
+                )
                 priority = "urgent"
-                tags = "rotating_light,warning"
-            elif days_to_notice == 1:
-                title = f"⏰ DOMANI: Preavviso Generali ({name})"
-                msg = f"Domani devi comunicare lo stop di {name} a Generali! Preparati a inviare la richiesta per lo stop del {optimizer.format_date(stop_start)}."
+                tags = "snowflake,warning"
+            elif days_to_stop == 1:
+                title = f"⏰ DOMANI: Stop Assicurazione per {name}"
+                msg = f"Domani è il giorno in cui fermare l'assicurazione di {name} per l'inverno ({optimizer.format_date(stop_start)})!"
                 priority = "high"
-                tags = "alarm_clock,warning"
-            else:
-                title = f"⏳ Mancano {days_to_notice} giorni al Preavviso Generali ({name})"
-                msg = f"Promemoria: il {optimizer.format_date(notice_date)} dovrai comunicare a Generali lo stop per {name} previsto per il {optimizer.format_date(stop_start)}."
+                tags = "alarm_clock,motorcycle"
+            elif days_to_stop == 3:
+                title = f"⏳ Tra 3 giorni: Stop Assicurazione per {name}"
+                msg = f"Promemoria: il {optimizer.format_date(stop_start)} è previsto il fermo assicurativo per {name}."
+                priority = "high"
+                tags = "calendar,motorcycle"
+            elif days_to_stop == 7:
+                title = f"📅 Tra 1 settimana: Stop Assicurazione per {name}"
+                msg = f"Manca 1 settimana allo stop invernale di {name} ({optimizer.format_date(stop_start)})."
                 priority = "default"
                 tags = "calendar,motorcycle"
+            elif days_to_stop == 14:
+                title = f"🗓️ Tra 2 settimane: Stop Assicurazione per {name}"
+                msg = f"Promemoria anticipato: il {optimizer.format_date(stop_start)} è in programma il fermo invernale per {name}."
+                priority = "default"
+                tags = "motorcycle"
 
             send_notification(title, msg, tags=tags, priority=priority)
             alerts_triggered.append(title)
 
-        # 2. NOTIFICHE PER LA RIATTIVAZIONE PRIMAVERILE (O DATA REALE PIANIFICATA)
+        # ========================================================
+        # 2. NOTIFICHE RIATTIVAZIONE PRIMAVERILE (14gg, 7gg, 3gg, 1gg, 0gg)
+        # ========================================================
         days_to_restart = (stop_end - today).days
         if days_to_restart in countdown_steps:
             if days_to_restart == 0:
-                title = f"🚀 OGGI SI RIATTIVA: {name}!"
+                title = f"🎉 OGGI È IL GIORNO! SI RIATTIVA {name}"
                 msg = (
-                    f"Oggi è il giorno della riattivazione per {name}!\n"
-                    f"Se la riattivi oggi, la nuova scadenza estesa è: {optimizer.format_date(rec['projected_expiry'])}.\n"
-                    f"(Se invece la riattivi più tardi, usa lo specchietto sulla Web App per ricalcolare la scadenza esatta!)"
+                    f"Oggi è la data programmata per rimettere su strada {name}!\n"
+                    f"👉 Se la riattivi oggi, la nuova scadenza estesa diventa: {optimizer.format_date(rec['projected_expiry'])}!\n"
+                    f"👉 Se invece quel giorno piove o non puoi riattivarla oggi, tocca il link sotto per inserire la data reale: il sito ti ricalcola tutto all'istante!"
                 )
                 priority = "urgent"
                 tags = "tada,rocket,motorcycle"
             elif days_to_restart == 1:
                 title = f"⏰ DOMANI SI RIATTIVA: {name}"
-                msg = f"Domani è in programma la riattivazione di {name} su strada! Controlla batteria e gomme."
+                msg = f"Domani è in programma la riattivazione di {name} su strada! Controlla pressione gomme e batteria."
                 priority = "high"
                 tags = "wrench,motorcycle"
             elif days_to_restart == 3:
                 title = f"⏳ Tra 3 giorni si riattiva {name}"
-                msg = f"Promemoria: tra 3 giorni ({optimizer.format_date(stop_end)}) è prevista la riattivazione di {name}!"
+                msg = f"Mancano solo 3 giorni al riavvio su strada di {name} ({optimizer.format_date(stop_end)})!"
                 priority = "default"
                 tags = "sunny,motorcycle"
             elif days_to_restart == 7:
                 title = f"📅 Tra 1 settimana si riattiva {name}"
-                msg = f"Tra 7 giorni si riparte! La bella stagione è alle porte. Data riavvio: {optimizer.format_date(stop_end)}."
+                msg = f"Tra 7 giorni si riparte! Preparati per la bella stagione su {name}."
                 priority = "default"
                 tags = "calendar,motorcycle"
             elif days_to_restart == 14:
-                title = f"🌤️ Tra 2 settimane si riapre la stagione ({name})"
+                title = f"🌤️ Tra 2 settimane si riapre la stagione per {name}"
                 msg = f"Mancano 14 giorni alla data stimata di riavvio ({optimizer.format_date(stop_end)}) per {name}."
                 priority = "default"
                 tags = "motorcycle"
@@ -118,10 +180,10 @@ def check_and_notify_daily(today: date = None):
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--test":
         email_arg = sys.argv[2] if len(sys.argv) > 2 else ""
-        print("[*] Invio notifica di test sequenza...")
+        print("[*] Invio notifica di test con link diretto...")
         send_notification(
-            "🏍️ Test Notifiche Countdown (14gg, 7gg, 3gg, 1gg)",
-            "Il sistema di promemoria a 2 settimane, 1 settimana, 3 giorni e 1 giorno prima è attivo e funzionante sia su ntfy che via email!",
+            "🏍️ Test Notifica con Link Diretto",
+            "Questa è una notifica di prova! Noterai che sia sul telefono (ntfy) che nell'email c'è il pulsante/link diretto per aprire il sito e aggiornare le date in qualsiasi momento.",
             email=email_arg
         )
     else:
